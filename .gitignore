@@ -1,0 +1,17 @@
+# Python cache and virtual environments
+__pycache__/
+*.py[cod]
+.venv/
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Download progress and large datasets
+download_progress/
+data/raw/
+data/processed/
+
+# Generated experiment outputs
+results/
