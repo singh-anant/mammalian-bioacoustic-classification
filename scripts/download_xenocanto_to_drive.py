@@ -255,7 +255,7 @@ def process_recording(recording, region, log_records, metadata_ids, uploaded_ids
 
     save_metadata(recording, metadata_ids)
 
-    # Skip if the recording is already present in any regional Drive folder.
+    # Skip recordings already uploaded to Drive.
     if recording_id in uploaded_ids:
         existing_path = uploaded_ids[recording_id]
         row = make_log_record(recording, region, filename, existing_path)
@@ -263,6 +263,18 @@ def process_recording(recording, region, log_records, metadata_ids, uploaded_ids
         log_records[recording_id] = row
         save_log(log_records)
         print(f"Skipping; already on Drive: XC{recording_id}")
+        return
+
+    # A previous 404 is treated as unavailable and is not retried on reruns.
+    previous_row = log_records.get(recording_id, {})
+    if previous_row.get("status") == "unavailable":
+        row = make_log_record(recording, region, filename, remote_path)
+        row["status"] = "unavailable"
+        row["attempts"] = previous_row.get("attempts", 0)
+        row["error"] = previous_row.get("error", "Audio URL previously returned 404")
+        log_records[recording_id] = row
+        save_log(log_records)
+        print(f"Skipping; audio previously marked unavailable: XC{recording_id}")
         return
 
     row = make_log_record(recording, region, filename, remote_path)
@@ -278,6 +290,24 @@ def process_recording(recording, region, log_records, metadata_ids, uploaded_ids
             uploaded_ids[recording_id] = remote_path
             print(f"Uploaded: {filename}")
             break
+
+        except requests.HTTPError as error:
+            status_code = error.response.status_code if error.response is not None else None
+
+            if status_code == 404:
+                row["status"] = "unavailable"
+                row["error"] = str(error)
+                print(f"Audio unavailable (HTTP 404); will not retry: {filename}")
+                remove_incomplete_remote_file(remote_path)
+                break
+
+            row["status"] = "failed"
+            row["error"] = str(error)
+            print(f"HTTP error for {filename}: {error}")
+            remove_incomplete_remote_file(remote_path)
+
+            if attempt < MAX_RETRIES:
+                time.sleep(RETRY_DELAY * attempt)
 
         except Exception as error:
             row["status"] = "failed"
@@ -380,10 +410,12 @@ def main():
         row.get("status") == "already_exists" for row in log_records.values()
     )
     failed = sum(row.get("status") == "failed" for row in log_records.values())
+    unavailable = sum(row.get("status") == "unavailable" for row in log_records.values())
 
     print("\nRun summary")
     print(f"Uploaded: {uploaded}")
     print(f"Already on Drive: {skipped}")
+    print(f"Unavailable audio: {unavailable}")
     print(f"Failed: {failed}")
     print("Run this script again to resume any recordings that remain incomplete.")
 
